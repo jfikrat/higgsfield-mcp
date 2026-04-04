@@ -1,0 +1,35 @@
+{
+  "name": "higgsfield-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Higgsfield AI — generate images and videos with 16+ models (Kling 3, Veo 3, Sora 2, Seedance, Wan, and more)",
+  "type": "module",
+  "main": "src/index.ts",
+  "license": "MIT",
+  "author": "Fekrat",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fekfragt/higgsfield-mcp"
+  },
+  "keywords": [
+    "mcp",
+    "higgsfield",
+    "ai",
+    "image-generation",
+    "video-generation",
+    "kling",
+    "veo3",
+    "sora",
+    "seedance"
+  ],
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.1.0"
+  }
+}

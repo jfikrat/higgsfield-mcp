@@ -1,0 +1,25 @@
+node_modules/
+dist/
+bun.lockb
+bun.lock
+
+# Settings & secrets
+settings.json
+settings.json.migrated
+*.env
+.env.*
+
+# Claude Code project config (internal)
+CLAUDE.md
+.claude/
+
+# Firecrawl cache
+.firecrawl/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temp
+/tmp/
+*.log
