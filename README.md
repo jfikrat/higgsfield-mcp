@@ -58,7 +58,7 @@ MCP server for [Higgsfield AI](https://higgsfield.ai) — generate images and vi
 
 ```bash
 # Clone
-git clone https://github.com/fekfragt/higgsfield-mcp.git
+git clone https://github.com/jfikrat/higgsfield-mcp.git
 cd higgsfield-mcp
 
 # Install dependencies
