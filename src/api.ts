@@ -109,6 +109,13 @@ export async function hfStream(path: string): Promise<ReadableStream<Uint8Array>
 }
 
 export async function uploadMediaFromUrl(imageUrl: string): Promise<{ id: string; url: string }> {
+  // Skip re-upload if the URL is already a Higgsfield CloudFront media URL
+  const hfMatch = imageUrl.match(/cloudfront\.net\/[^/]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\./);
+  if (hfMatch) {
+    console.error(`[Upload] Reusing existing Higgsfield media: ${hfMatch[1]}`);
+    return { id: hfMatch[1], url: imageUrl };
+  }
+
   let buffer: ArrayBuffer;
   let contentType: string;
 
@@ -148,6 +155,61 @@ export async function uploadMediaFromUrl(imageUrl: string): Promise<{ id: string
   const url = confirmed?.url ?? media.url ?? imageUrl;
 
   return { id: media.id, url };
+}
+
+interface MediaStatus {
+  id: string;
+  status: string;
+  ip_check_finished: boolean | null;
+  is_face_detected: boolean;
+}
+
+/**
+ * Upload media and wait for IP check to complete.
+ * Returns the media ID and URL once IP check passes.
+ */
+export async function uploadMediaAndWaitForIpCheck(
+  imageUrl: string,
+  timeoutMs = 120_000,
+): Promise<{ id: string; url: string; ip_check_finished: boolean | null; is_face_detected: boolean; status: string }> {
+  console.error(`[Upload] Starting upload for: ${imageUrl}`);
+  const media = await uploadMediaFromUrl(imageUrl);
+  console.error(`[Upload] Media created: ${media.id}, url: ${media.url}`);
+
+  // IP check starts automatically after upload confirm.
+  // Poll GET /media/{id} until ip_check_finished === true.
+  // Do NOT call POST /ip-check — it resets the check and returns false mid-flight.
+  const deadline = Date.now() + timeoutMs;
+  let lastStatus = "unknown";
+  while (Date.now() < deadline) {
+    const ms = await hfGet<MediaStatus>(`/media/${media.id}`);
+    lastStatus = ms.status;
+
+    if (ms.ip_check_finished === true) {
+      console.error(`[Upload] IP check passed, status: ${ms.status}`);
+      return {
+        id: media.id,
+        url: media.url,
+        ip_check_finished: true,
+        is_face_detected: ms.is_face_detected,
+        status: ms.status,
+      };
+    }
+
+    // ip_check_finished: false means check is still in progress (not rejected)
+    // ip_check_finished: null means check hasn't started yet
+    console.error(`[Upload] Polling... status=${ms.status}, ip_check=${ms.ip_check_finished}`);
+    await new Promise(r => setTimeout(r, 3_000));
+  }
+
+  // Timeout — return what we have
+  return {
+    id: media.id,
+    url: media.url,
+    ip_check_finished: null,
+    is_face_detected: false,
+    status: lastStatus,
+  };
 }
 
 async function handleError(res: { status: number; text(): Promise<string> }): Promise<never> {

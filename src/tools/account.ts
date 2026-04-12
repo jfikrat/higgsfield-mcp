@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { hfGet } from "../api.js";
+import { hfGet, uploadMediaAndWaitForIpCheck } from "../api.js";
 import { saveToken, invalidateToken, getToken } from "../auth.js";
 import { getBrowserStatus } from "../browser-post.js";
 import { getSettingsFilePath, readSettings, writeSettings } from "../config.js";
@@ -212,6 +212,44 @@ export function registerAccountTools(server: McpServer): void {
         if (user.plan_ends_at) {
           lines.push(`Plan ends at: ${user.plan_ends_at}`);
         }
+
+        return {
+          content: [{ type: "text" as const, text: lines.join("\n") }],
+        };
+      } catch (err) {
+        return {
+          content: [{ type: "text" as const, text: `Error: ${(err as Error).message}` }],
+        };
+      }
+    }
+  );
+
+  server.tool(
+    "higgsfield_upload_media",
+    "Upload an image and wait for IP (copyright) check to complete. Use this BEFORE generating with Seedance 2.0 or other models that require IP clearance. Returns media_id and url to pass as input_image_url.",
+    {
+      image_path: z.string().describe("Local file path (e.g. /home/user/photo.jpg) or HTTP URL of the image to upload"),
+      timeout_seconds: z.number().int().min(10).max(300).optional().default(120).describe("Max wait time for IP check (default 120s)"),
+    },
+    async ({ image_path, timeout_seconds }) => {
+      try {
+        const result = await uploadMediaAndWaitForIpCheck(image_path, (timeout_seconds ?? 120) * 1000);
+
+        const ipStatus = result.ip_check_finished === true ? "passed" : "pending (timed out)";
+
+        const lines = [
+          `Media uploaded.`,
+          `  media_id:      ${result.id}`,
+          `  url:           ${result.url}`,
+          `  media_status:  ${result.status}`,
+          `  ip_check:      ${ipStatus}`,
+          `  face_detected: ${result.is_face_detected}`,
+          ``,
+          ...(result.ip_check_finished === true
+            ? [`Ready! Use this url as input_image_url in generate tools:`]
+            : [`IP check still running — try generate in a minute, or call higgsfield_upload_media again.`]),
+          `  ${result.url}`,
+        ];
 
         return {
           content: [{ type: "text" as const, text: lines.join("\n") }],

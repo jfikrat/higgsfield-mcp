@@ -249,8 +249,8 @@ const VIDEO_MODEL_ENDPOINTS: Record<VideoModelId, string> = {
   veo3: "/jobs/veo3",
   "sora2-video": "/jobs/sora2-video",
   seedance: "/jobs/seedance",
-  seedance2: "/jobs/v2/seedance2_0",
-  "seedance2-fast": "/jobs/v2/seedance2_0",
+  seedance2: "/jobs/v2/seedance_2_0",
+  "seedance2-fast": "/jobs/v2/seedance_2_0",
   image2video: "/jobs/image2video",
 };
 
