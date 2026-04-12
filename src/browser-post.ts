@@ -225,8 +225,8 @@ async function waitForElementText(selector: string, timeoutMs: number): Promise<
     try {
       resultText = await helmGetText(selector);
     } catch (err) {
-      const message = (err as Error).message;
-      if (message.includes("Element not found")) {
+      const message = (err as Error).message ?? "";
+      if (message.includes("Element not found") || message.includes("No visible") || message.includes("not found")) {
         continue;
       }
       throw err;
@@ -249,7 +249,7 @@ export async function browserPost<T = unknown>(path: string, body: unknown): Pro
   // Write result to DOM element, then read it (avoids async/Promise serialization issues)
   const code = [
     "let d=document.getElementById('_hf_result');",
-    "if(!d){d=document.createElement('pre');d.id='_hf_result';d.style.cssText='display:none';document.body.appendChild(d)}",
+    "if(!d){d=document.createElement('pre');d.id='_hf_result';d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
     "d.textContent='PENDING';",
     `window.Clerk.session.getToken().then(t=>{`,
     `return fetch('${url}',{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},credentials:'include',body:'${bodyStr}'})`,
@@ -308,7 +308,7 @@ export async function getBrowserToken(): Promise<string> {
 
   const code = [
     "let d=document.getElementById('_hf_token');",
-    "if(!d){d=document.createElement('pre');d.id='_hf_token';d.style.cssText='display:none';document.body.appendChild(d)}",
+    "if(!d){d=document.createElement('pre');d.id='_hf_token';d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
     "d.textContent='PENDING';",
     "if(!window.Clerk?.session?.getToken){d.textContent='ERROR: Clerk session not available';void(0);}",
     "else{",

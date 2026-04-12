@@ -136,7 +136,7 @@ export function registerVideoTools(server: McpServer): void {
           use_free_gens,
         });
 
-        const V2_MODELS = new Set(["kling3", "kling-o3-flf", "grok", "wan2-6", "seedance1-5"]);
+        const V2_MODELS = new Set(["kling3", "kling-o3-flf", "grok", "wan2-6", "seedance1-5", "seedance2", "seedance2-fast"]);
         const isV2 = V2_MODELS.has(modelId);
         const body = isV2
           ? { params, use_unlim: false, use_free_gens: use_free_gens ?? false }

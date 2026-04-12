@@ -199,6 +199,8 @@ export type VideoModelId =
   | "veo3"
   | "sora2-video"
   | "seedance"
+  | "seedance2"
+  | "seedance2-fast"
   | "image2video";
 
 export const VIDEO_MODELS = [
@@ -214,6 +216,8 @@ export const VIDEO_MODELS = [
   "veo3",
   "sora2-video",
   "seedance",
+  "seedance2",
+  "seedance2-fast",
   "image2video",
 ] as const;
 
@@ -245,6 +249,8 @@ const VIDEO_MODEL_ENDPOINTS: Record<VideoModelId, string> = {
   veo3: "/jobs/veo3",
   "sora2-video": "/jobs/sora2-video",
   seedance: "/jobs/seedance",
+  seedance2: "/jobs/v2/seedance2_0",
+  "seedance2-fast": "/jobs/v2/seedance2_0",
   image2video: "/jobs/image2video",
 };
 
@@ -336,6 +342,22 @@ const VIDEO_MODEL_CAPABILITIES: Record<VideoModelId, ModelCapability> = {
     label: "Seedance Pro",
     endpoint: VIDEO_MODEL_ENDPOINTS.seedance,
     supports: ["prompt", "aspect_ratio", "input_image_url"],
+  },
+  seedance2: {
+    id: "seedance2",
+    category: "video",
+    label: "Seedance 2.0",
+    endpoint: VIDEO_MODEL_ENDPOINTS.seedance2,
+    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "mode"],
+    constraints: ["resolution: 480p | 720p", "mode: std"],
+  },
+  "seedance2-fast": {
+    id: "seedance2-fast",
+    category: "video",
+    label: "Seedance 2.0 Fast",
+    endpoint: VIDEO_MODEL_ENDPOINTS["seedance2-fast"],
+    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "mode"],
+    constraints: ["resolution: 480p | 720p", "mode: std", "faster generation, lower quality"],
   },
   image2video: {
     id: "image2video",
@@ -602,6 +624,28 @@ export function buildVideoParams(model: VideoModelId, p: VideoParams): Record<st
         height: h,
         use_unlim: false,
         ...(p.input_image ? { input_image: { ...p.input_image, type: "media_input" } } : {}),
+      };
+
+    case "seedance2":
+    case "seedance2-fast":
+      return {
+        model: model === "seedance2-fast" ? "seedance_2_0_fast" : "seedance_2_0",
+        prompt: p.prompt,
+        aspect_ratio: aspectRatio,
+        width: w,
+        height: h,
+        duration: p.duration ?? 8,
+        resolution: p.resolution ?? "720p",
+        mode: p.mode ?? "std",
+        genre: "auto",
+        generate_audio: p.sound ?? true,
+        medias: p.input_image ? [{ role: "start_image", data: { ...p.input_image, type: "media_input" } }] : [],
+        multi_shots: false,
+        multi_shot_mode: "custom",
+        multi_prompt: [],
+        speedramp: "auto",
+        reference_elements: [],
+        prompt_language: "en",
       };
 
     case "image2video":
