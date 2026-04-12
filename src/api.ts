@@ -110,7 +110,7 @@ export async function hfStream(path: string): Promise<ReadableStream<Uint8Array>
 
 export async function uploadMediaFromUrl(imageUrl: string): Promise<{ id: string; url: string }> {
   // Skip re-upload if the URL is already a Higgsfield CloudFront media URL
-  const hfMatch = imageUrl.match(/cloudfront\.net\/[^/]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\./);
+  const hfMatch = imageUrl.match(/cloudfront\.net\/[^/]+\/(?:hf_[^_]+_)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[\._]/);
   if (hfMatch) {
     console.error(`[Upload] Reusing existing Higgsfield media: ${hfMatch[1]}`);
     return { id: hfMatch[1], url: imageUrl };
