@@ -227,12 +227,13 @@ export interface VideoParams {
   duration?: number;
   input_image?: { id: string; url: string } | null;  // start frame
   end_image?: { id: string; url: string } | null;    // end frame (kling3, kling-o3-flf)
+  reference_images?: Array<{ id: string; url: string }>; // multi-ref (seedance2, seedance2-fast) — up to 12
   negative_prompt?: string;
   cfg_scale?: number;
   sound?: boolean;
   motion_id?: string;
   mode?: "std" | "pro"; // kling3 only
-  resolution?: "720p" | "1080p"; // kling3 only
+  resolution?: "480p" | "720p" | "1080p"; // kling3: 720p/1080p, seedance2: 480p/720p
   use_free_gens?: boolean; // kling3 only — 100 free gens on Ultimate plan
 }
 
@@ -348,16 +349,16 @@ const VIDEO_MODEL_CAPABILITIES: Record<VideoModelId, ModelCapability> = {
     category: "video",
     label: "Seedance 2.0",
     endpoint: VIDEO_MODEL_ENDPOINTS.seedance2,
-    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "mode"],
-    constraints: ["resolution: 480p | 720p", "mode: std"],
+    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "input_image_urls", "mode"],
+    constraints: ["resolution: 480p | 720p", "mode: std", "input_image_urls: up to 12 references (multi-ref cinematic)"],
   },
   "seedance2-fast": {
     id: "seedance2-fast",
     category: "video",
     label: "Seedance 2.0 Fast",
     endpoint: VIDEO_MODEL_ENDPOINTS["seedance2-fast"],
-    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "mode"],
-    constraints: ["resolution: 480p | 720p", "mode: std", "faster generation, lower quality"],
+    supports: ["prompt", "aspect_ratio", "duration", "resolution", "sound", "input_image_url", "input_image_urls", "mode"],
+    constraints: ["resolution: 480p | 720p", "mode: std", "input_image_urls: up to 12 references", "faster generation, lower quality"],
   },
   image2video: {
     id: "image2video",
@@ -379,11 +380,12 @@ export function validateVideoRequest(
     aspect_ratio?: string;
     duration?: number;
     input_image_url?: string;
+    input_image_urls?: string[];
     end_image_url?: string;
     negative_prompt?: string;
     cfg_scale?: number;
     mode?: "std" | "pro";
-    resolution?: "720p" | "1080p";
+    resolution?: "480p" | "720p" | "1080p";
     use_free_gens?: boolean;
   },
 ): string[] {
@@ -397,12 +399,22 @@ export function validateVideoRequest(
     errors.push(`end_image_url is only supported for 'kling3' and 'kling-o3-flf' (model: '${model}')`);
   }
 
-  if (p.mode && !["kling3", "kling-o3-flf"].includes(model)) {
-    errors.push(`mode is only supported for 'kling3' and 'kling-o3-flf' (model: '${model}')`);
+  if (p.mode && !["kling3", "kling-o3-flf", "seedance2", "seedance2-fast"].includes(model)) {
+    errors.push(`mode is only supported for 'kling3', 'kling-o3-flf', 'seedance2', and 'seedance2-fast' (model: '${model}')`);
   }
 
-  if (p.resolution && model !== "kling3") {
-    errors.push(`resolution is only supported for 'kling3' (model: '${model}')`);
+  if (p.mode === "pro" && ["seedance2", "seedance2-fast"].includes(model)) {
+    errors.push(`mode for '${model}' must be 'std'`);
+  }
+
+  if (p.resolution) {
+    if (model === "kling3" && !["720p", "1080p"].includes(p.resolution)) {
+      errors.push(`resolution for 'kling3' must be one of ${joinValues(["720p", "1080p"])}`);
+    } else if (["seedance2", "seedance2-fast"].includes(model) && !["480p", "720p"].includes(p.resolution)) {
+      errors.push(`resolution for '${model}' must be one of ${joinValues(["480p", "720p"])}`);
+    } else if (!["kling3", "seedance2", "seedance2-fast"].includes(model)) {
+      errors.push(`resolution is only supported for 'kling3', 'seedance2', and 'seedance2-fast' (model: '${model}')`);
+    }
   }
 
   if (p.use_free_gens && model !== "kling3") {
@@ -427,6 +439,19 @@ export function validateVideoRequest(
 
   if (p.duration !== undefined && model === "sora2-video" && ![4, 8, 12].includes(p.duration)) {
     errors.push(`duration for 'sora2-video' must be one of ${joinValues(["4", "8", "12"])}`);
+  }
+
+  if (p.input_image_urls?.length && !["seedance2", "seedance2-fast"].includes(model)) {
+    errors.push(`input_image_urls (multi-ref) is only supported for 'seedance2' and 'seedance2-fast' (model: '${model}')`);
+  }
+
+  if (p.input_image_urls && p.input_image_urls.length > 12) {
+    errors.push(`input_image_urls supports up to 12 references (got ${p.input_image_urls.length})`);
+  }
+
+  const seedance2ImageCount = (p.input_image_url ? 1 : 0) + (p.input_image_urls?.length ?? 0);
+  if (["seedance2", "seedance2-fast"].includes(model) && seedance2ImageCount > 12) {
+    errors.push(`seedance2 supports up to 12 total reference images (got ${seedance2ImageCount})`);
   }
 
   return errors;
@@ -627,7 +652,12 @@ export function buildVideoParams(model: VideoModelId, p: VideoParams): Record<st
       };
 
     case "seedance2":
-    case "seedance2-fast":
+    case "seedance2-fast": {
+      const refs = p.reference_images ?? [];
+      const medias = [
+        ...(p.input_image ? [{ role: "image", data: { ...p.input_image, type: "media_input" } }] : []),
+        ...refs.map(ref => ({ role: "image", data: { ...ref, type: "media_input" } })),
+      ];
       return {
         model: model === "seedance2-fast" ? "seedance_2_0_fast" : "seedance_2_0",
         prompt: p.prompt,
@@ -639,7 +669,7 @@ export function buildVideoParams(model: VideoModelId, p: VideoParams): Record<st
         mode: p.mode ?? "std",
         genre: "auto",
         generate_audio: p.sound ?? true,
-        medias: p.input_image ? [{ role: "start_image", data: { ...p.input_image, type: "media_input" } }] : [],
+        medias,
         multi_shots: false,
         multi_shot_mode: "custom",
         multi_prompt: [],
@@ -647,6 +677,7 @@ export function buildVideoParams(model: VideoModelId, p: VideoParams): Record<st
         reference_elements: [],
         prompt_language: "en",
       };
+    }
 
     case "image2video":
       return {

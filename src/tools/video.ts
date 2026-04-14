@@ -86,18 +86,20 @@ export function registerVideoTools(server: McpServer): void {
       negative_prompt: z.string().optional().describe("Things to avoid in the video"),
       cfg_scale: z.number().min(0).max(1).optional().describe("Guidance scale 0-1 (kling2-6, kling2-5-turbo, kling models, default 0.5)"),
       input_image_url: z.string().optional().describe("Starting frame image URL (start frame / SF)"),
+      input_image_urls: z.array(z.string()).optional().describe("Multi-reference image URLs (seedance2 and seedance2-fast only) — up to 12 reference frames for multi-beat cinematic videos. Each frame binds to a narrative beat via the JSON timeline prompt."),
       end_image_url: z.string().optional().describe("Ending frame image URL (end frame / EF) — kling3 and kling-o3-flf only"),
       mode: z.enum(["std", "pro"]).optional().describe("Quality mode for kling3: std=standard, pro=higher quality (costs more)"),
-      resolution: z.enum(["720p", "1080p"]).optional().describe("Output resolution for kling3 (720p=9cr/5s, 1080p=10cr/5s)"),
+      resolution: z.enum(["480p", "720p", "1080p"]).optional().describe("Output resolution: kling3 supports 720p/1080p; seedance2 and seedance2-fast support 480p/720p"),
       use_free_gens: z.boolean().optional().describe("Use free generation quota for kling3 (Ultimate plan has 100 free gens)"),
     },
-    async ({ prompt, model, aspect_ratio, duration, sound, negative_prompt, cfg_scale, input_image_url, end_image_url, mode, resolution, use_free_gens }) => {
+    async ({ prompt, model, aspect_ratio, duration, sound, negative_prompt, cfg_scale, input_image_url, input_image_urls, end_image_url, mode, resolution, use_free_gens }) => {
       try {
         const modelId = (model ?? "kling3") as VideoModelId;
         const validationErrors = validateVideoRequest(modelId, {
           aspect_ratio,
           duration,
           input_image_url,
+          input_image_urls,
           end_image_url,
           negative_prompt,
           cfg_scale,
@@ -122,6 +124,13 @@ export function registerVideoTools(server: McpServer): void {
           endImage = await uploadMediaFromUrl(end_image_url);
         }
 
+        let referenceImages: Array<{ id: string; url: string }> | undefined;
+        if (input_image_urls?.length) {
+          referenceImages = await Promise.all(
+            input_image_urls.map(url => uploadMediaFromUrl(url))
+          );
+        }
+
         const params = buildVideoParams(modelId, {
           prompt,
           aspect_ratio,
@@ -131,6 +140,7 @@ export function registerVideoTools(server: McpServer): void {
           cfg_scale,
           input_image: inputImage,
           end_image: endImage,
+          reference_images: referenceImages,
           mode,
           resolution,
           use_free_gens,
@@ -157,7 +167,7 @@ export function registerVideoTools(server: McpServer): void {
           prompt,
           model: modelId,
           aspectRatio: aspect_ratio ?? "16:9",
-          sourceImage: input_image_url,
+          sourceImage: input_image_url ?? input_image_urls?.[0],
           endImage: end_image_url,
         });
 
