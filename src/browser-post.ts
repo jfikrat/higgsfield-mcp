@@ -20,6 +20,7 @@ const KEEPALIVE_INTERVAL_MS = 30_000;
 let ws: WebSocket | null = null;
 let sessionId: string | null = null;
 let registered = false;
+let connectionPromise: Promise<void> | null = null;
 let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
 
 // Pending requests
@@ -35,104 +36,129 @@ function nextReqId(): string {
 }
 
 let activeTabId: number | undefined;
+let browserCommandQueue: Promise<void> = Promise.resolve();
+
+async function withBrowserCommandLock<T>(fn: () => Promise<T>): Promise<T> {
+  const previous = browserCommandQueue;
+  let release!: () => void;
+  browserCommandQueue = new Promise<void>(resolve => {
+    release = resolve;
+  });
+
+  await previous.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 /** Connect to helm daemon and register */
 async function ensureConnection(): Promise<void> {
   if (ws && ws.readyState === WebSocket.OPEN && registered) return;
+  if (connectionPromise) return connectionPromise;
 
-  // Clean up old connection
-  if (ws) {
-    try { ws.close(); } catch {}
-    ws = null;
-    registered = false;
-  }
-
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(HELM_WS_URL);
-    ws = socket;
-
-    const connectTimeout = setTimeout(() => {
-      reject(new Error("Helm daemon connection timeout. Is helm-daemon running? (systemctl --user status helm-daemon)"));
-      try { socket.close(); } catch {}
-    }, 10_000);
-
-    socket.onopen = () => {
-      sessionId = `higgsfield-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      socket.send(JSON.stringify({
-        type: "register",
-        sessionId,
-        label: "Higgsfield MCP (auto)",
-      }));
-    };
-
-    socket.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data.toString());
-
-        if (msg.type === "registered") {
-          clearTimeout(connectTimeout);
-          if (msg.success) {
-            registered = true;
-            console.error(`[HelmBridge] Connected to helm daemon (session: ${sessionId})`);
-
-            // Start keepalive
-            if (keepaliveTimer) clearInterval(keepaliveTimer);
-            keepaliveTimer = setInterval(() => {
-              if (ws?.readyState === WebSocket.OPEN && sessionId) {
-                ws.send(JSON.stringify({ type: "keepalive", sessionId }));
-              }
-            }, KEEPALIVE_INTERVAL_MS);
-
-            resolve();
-          } else {
-            reject(new Error(`Helm registration failed: ${msg.error}`));
-          }
-          return;
-        }
-
-        if (msg.type === "response" && msg.reqId) {
-          const pending = pendingRequests.get(msg.reqId);
-          if (pending) {
-            clearTimeout(pending.timeout);
-            pendingRequests.delete(msg.reqId);
-            pending.resolve(msg.payload);
-          }
-          return;
-        }
-
-        if (msg.type === "error" && msg.reqId) {
-          const pending = pendingRequests.get(msg.reqId);
-          if (pending) {
-            clearTimeout(pending.timeout);
-            pendingRequests.delete(msg.reqId);
-            pending.reject(new Error(`${msg.code}: ${msg.message}`));
-          }
-          return;
-        }
-      } catch (e) {
-        console.error("[HelmBridge] Parse error:", e);
-      }
-    };
-
-    socket.onclose = () => {
+  connectionPromise = (async () => {
+    // Clean up old connection
+    if (ws) {
+      try { ws.close(); } catch {}
+      ws = null;
       registered = false;
-      if (keepaliveTimer) {
-        clearInterval(keepaliveTimer);
-        keepaliveTimer = null;
-      }
-      // Reject all pending requests
-      for (const [id, pending] of pendingRequests) {
-        clearTimeout(pending.timeout);
-        pending.reject(new Error("Helm daemon connection lost"));
-      }
-      pendingRequests.clear();
-    };
+    }
 
-    socket.onerror = () => {
-      clearTimeout(connectTimeout);
-      reject(new Error("Cannot connect to helm daemon at ws://localhost:9876. Run: systemctl --user start helm-daemon"));
-    };
-  });
+    await new Promise<void>((resolve, reject) => {
+      const socket = new WebSocket(HELM_WS_URL);
+      ws = socket;
+
+      const connectTimeout = setTimeout(() => {
+        reject(new Error("Helm daemon connection timeout. Is helm-daemon running? (systemctl --user status helm-daemon)"));
+        try { socket.close(); } catch {}
+      }, 10_000);
+
+      socket.onopen = () => {
+        sessionId = `higgsfield-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        socket.send(JSON.stringify({
+          type: "register",
+          sessionId,
+          label: "Higgsfield MCP (auto)",
+        }));
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data.toString());
+
+          if (msg.type === "registered") {
+            clearTimeout(connectTimeout);
+            if (msg.success) {
+              registered = true;
+              console.error(`[HelmBridge] Connected to helm daemon (session: ${sessionId})`);
+
+              // Start keepalive
+              if (keepaliveTimer) clearInterval(keepaliveTimer);
+              keepaliveTimer = setInterval(() => {
+                if (ws?.readyState === WebSocket.OPEN && sessionId) {
+                  ws.send(JSON.stringify({ type: "keepalive", sessionId }));
+                }
+              }, KEEPALIVE_INTERVAL_MS);
+
+              resolve();
+            } else {
+              reject(new Error(`Helm registration failed: ${msg.error}`));
+            }
+            return;
+          }
+
+          if (msg.type === "response" && msg.reqId) {
+            const pending = pendingRequests.get(msg.reqId);
+            if (pending) {
+              clearTimeout(pending.timeout);
+              pendingRequests.delete(msg.reqId);
+              pending.resolve(msg.payload);
+            }
+            return;
+          }
+
+          if (msg.type === "error" && msg.reqId) {
+            const pending = pendingRequests.get(msg.reqId);
+            if (pending) {
+              clearTimeout(pending.timeout);
+              pendingRequests.delete(msg.reqId);
+              pending.reject(new Error(`${msg.code}: ${msg.message}`));
+            }
+            return;
+          }
+        } catch (e) {
+          console.error("[HelmBridge] Parse error:", e);
+        }
+      };
+
+      socket.onclose = () => {
+        registered = false;
+        if (keepaliveTimer) {
+          clearInterval(keepaliveTimer);
+          keepaliveTimer = null;
+        }
+        // Reject all pending requests
+        for (const [id, pending] of pendingRequests) {
+          clearTimeout(pending.timeout);
+          pending.reject(new Error("Helm daemon connection lost"));
+        }
+        pendingRequests.clear();
+      };
+
+      socket.onerror = () => {
+        clearTimeout(connectTimeout);
+        reject(new Error("Cannot connect to helm daemon at ws://localhost:9876. Run: systemctl --user start helm-daemon"));
+      };
+    });
+  })();
+
+  try {
+    await connectionPromise;
+  } finally {
+    connectionPromise = null;
+  }
 }
 
 /** Send a command to helm daemon and wait for response */
@@ -165,7 +191,11 @@ async function sendCommand(command: string, params: Record<string, unknown> = {}
 
 /** Navigate to higgsfield.ai in this session's window if not already there */
 let higgsTabReady = false;
+let higgsTabPromise: Promise<void> | null = null;
 async function ensureHiggsTab(): Promise<void> {
+  if (higgsTabPromise) return higgsTabPromise;
+
+  higgsTabPromise = (async () => {
   // Reuse an existing Higgsfield tab in this bridge session when possible.
   try {
     const tabsRaw = await sendCommand("get_tabs", {});
@@ -202,6 +232,13 @@ async function ensureHiggsTab(): Promise<void> {
   }
 
   higgsTabReady = true;
+  })();
+
+  try {
+    await higgsTabPromise;
+  } finally {
+    higgsTabPromise = null;
+  }
 }
 
 /** Execute JS in a browser tab via helm */
@@ -243,19 +280,30 @@ async function waitForElementText(selector: string, timeoutMs: number): Promise<
  * Gets token from Clerk, makes fetch from higgsfield.ai tab.
  */
 export async function browserPost<T = unknown>(path: string, body: unknown): Promise<T> {
+  return withBrowserCommandLock(() => browserPostLocked<T>(path, body));
+}
+
+async function browserPostLocked<T = unknown>(path: string, body: unknown): Promise<T> {
   const url = `https://fnf.higgsfield.ai${path}`;
-  const bodyStr = JSON.stringify(body).replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  const resultElementId = `_hf_result_${nextReqId().replace(/-/g, "_")}`;
+  const resultElementSelector = `#${resultElementId}`;
+  const urlLiteral = JSON.stringify(url);
+  const bodyLiteral = JSON.stringify(JSON.stringify(body));
+  const idLiteral = JSON.stringify(resultElementId);
 
   // Write result to DOM element, then read it (avoids async/Promise serialization issues)
   const code = [
-    "let d=document.getElementById('_hf_result');",
-    "if(!d){d=document.createElement('pre');d.id='_hf_result';d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
+    "(()=>{",
+    `const resultId=${idLiteral};`,
+    "let d=document.getElementById(resultId);",
+    "if(!d){d=document.createElement('pre');d.id=resultId;d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
     "d.textContent='PENDING';",
     `window.Clerk.session.getToken().then(t=>{`,
-    `return fetch('${url}',{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},credentials:'include',body:'${bodyStr}'})`,
+    `return fetch(${urlLiteral},{method:'POST',headers:{'Authorization':'Bearer '+t,'Content-Type':'application/json'},credentials:'include',body:${bodyLiteral}})`,
     `}).then(r=>r.text().then(t=>({status:r.status,body:t})))`,
-    `.then(r=>{document.getElementById('_hf_result').textContent=JSON.stringify(r)})`,
-    `.catch(e=>{document.getElementById('_hf_result').textContent=JSON.stringify({status:0,body:'',error:String(e)})});`,
+    `.then(r=>{document.getElementById(resultId).textContent=JSON.stringify(r)})`,
+    `.catch(e=>{document.getElementById(resultId).textContent=JSON.stringify({status:0,body:'',error:String(e)})});`,
+    "})();",
     "void(0);",
   ].join("");
 
@@ -267,7 +315,7 @@ export async function browserPost<T = unknown>(path: string, body: unknown): Pro
   await helmExecute(code);
 
   // 2. Poll for result (fetch is async, takes a moment)
-  const resultText = await waitForElementText("#_hf_result", 30_000);
+  const resultText = await waitForElementText(resultElementSelector, 30_000);
 
   console.error(`[HelmBridge] Result: ${resultText.slice(0, 120)}...`);
 
@@ -304,11 +352,21 @@ export async function browserPost<T = unknown>(path: string, body: unknown): Pro
 }
 
 export async function getBrowserToken(): Promise<string> {
+  return withBrowserCommandLock(getBrowserTokenLocked);
+}
+
+async function getBrowserTokenLocked(): Promise<string> {
   await ensureHiggsTab();
 
+  const tokenElementId = `_hf_token_${nextReqId().replace(/-/g, "_")}`;
+  const tokenElementSelector = `#${tokenElementId}`;
+  const tokenIdLiteral = JSON.stringify(tokenElementId);
+
   const code = [
-    "let d=document.getElementById('_hf_token');",
-    "if(!d){d=document.createElement('pre');d.id='_hf_token';d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
+    "(()=>{",
+    `const tokenId=${tokenIdLiteral};`,
+    "let d=document.getElementById(tokenId);",
+    "if(!d){d=document.createElement('pre');d.id=tokenId;d.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';document.body.appendChild(d)}",
     "d.textContent='PENDING';",
     "if(!window.Clerk?.session?.getToken){d.textContent='ERROR: Clerk session not available';void(0);}",
     "else{",
@@ -316,12 +374,13 @@ export async function getBrowserToken(): Promise<string> {
     ".then(t=>{d.textContent=t||'ERROR: Empty token'})",
     ".catch(e=>{d.textContent='ERROR: '+String(e)})",
     "}",
+    "})();",
     "void(0);",
   ].join("");
 
   console.error("[HelmBridge] Requesting fresh Clerk token from browser session");
   await helmExecute(code);
-  const resultText = await waitForElementText("#_hf_token", 15_000);
+  const resultText = await waitForElementText(tokenElementSelector, 15_000);
 
   if (resultText.startsWith("ERROR:")) {
     throw new Error(resultText.slice("ERROR:".length).trim());

@@ -261,4 +261,121 @@ export function registerAccountTools(server: McpServer): void {
       }
     }
   );
+
+  server.tool(
+    "higgsfield_upload_media_batch",
+    "Upload multiple images in parallel and wait for IP checks. Use this when you need to upload multi-reference sets (e.g. 5-12 moment frames for Seedance 2.0 multi-ref generation) — much faster than calling higgsfield_upload_media in a loop. Handles CDN 502 transients with automatic retry per file. Returns aggregated results.",
+    {
+      image_paths: z.array(z.string()).min(1).max(16).describe("Array of local file paths or HTTP URLs to upload (1-16 images). For Seedance 2.0 multi-ref max is 12."),
+      timeout_seconds: z.number().int().min(10).max(300).optional().default(120).describe("Max wait time for each IP check (default 120s)"),
+      concurrency: z.number().int().min(1).max(8).optional().default(4).describe("Max concurrent uploads (default 4 — avoids Higgsfield CDN 502 saturation). Set 1 for fully sequential."),
+      retry_count: z.number().int().min(0).max(3).optional().default(2).describe("Retry count per file on 502/timeout (default 2)"),
+    },
+    async ({ image_paths, timeout_seconds, concurrency, retry_count }) => {
+      interface UploadResult {
+        index: number;
+        image_path: string;
+        success: boolean;
+        media_id?: string;
+        url?: string;
+        ip_check?: "passed" | "pending" | "failed";
+        face_detected?: boolean;
+        error?: string;
+        attempts?: number;
+      }
+
+      const limit = concurrency ?? 4;
+      const maxRetries = retry_count ?? 2;
+      const timeoutMs = (timeout_seconds ?? 120) * 1000;
+
+      // Worker pool — N concurrent workers pull from a shared queue
+      const queue = image_paths.map((p, i) => ({ index: i, path: p }));
+      const results: UploadResult[] = new Array(image_paths.length);
+
+      async function worker(): Promise<void> {
+        while (queue.length > 0) {
+          const job = queue.shift();
+          if (!job) break;
+
+          let lastError: string | undefined;
+          let attempts = 0;
+
+          for (let attempt = 0; attempt <= maxRetries; attempt++) {
+            attempts = attempt + 1;
+            try {
+              const result = await uploadMediaAndWaitForIpCheck(job.path, timeoutMs);
+              results[job.index] = {
+                index: job.index,
+                image_path: job.path,
+                success: true,
+                media_id: result.id,
+                url: result.url,
+                ip_check: result.ip_check_finished === true ? "passed" : "pending",
+                face_detected: result.is_face_detected,
+                attempts,
+              };
+              lastError = undefined;
+              break;
+            } catch (err) {
+              lastError = (err as Error).message;
+              const isRetryable = /502|timeout|timed out|ECONNRESET|EPIPE|network/i.test(lastError);
+              if (!isRetryable || attempt === maxRetries) break;
+              // Exponential backoff: 1s, 2s, 4s
+              await new Promise(r => setTimeout(r, 1000 * Math.pow(2, attempt)));
+            }
+          }
+
+          if (lastError) {
+            results[job.index] = {
+              index: job.index,
+              image_path: job.path,
+              success: false,
+              error: lastError,
+              attempts,
+            };
+          }
+        }
+      }
+
+      const workers = Array.from({ length: Math.min(limit, image_paths.length) }, () => worker());
+      await Promise.all(workers);
+
+      const successCount = results.filter(r => r.success).length;
+      const passedCount = results.filter(r => r.ip_check === "passed").length;
+      const pendingCount = results.filter(r => r.ip_check === "pending").length;
+      const failedCount = results.length - successCount;
+
+      const lines: string[] = [
+        `Batch upload complete: ${successCount}/${image_paths.length} succeeded.`,
+        `  ip_check passed:  ${passedCount}`,
+        `  ip_check pending: ${pendingCount}`,
+        `  upload failed:    ${failedCount}`,
+        `  concurrency:      ${limit}`,
+        ``,
+      ];
+
+      for (const r of results) {
+        if (r.success) {
+          const ipTag = r.ip_check === "passed" ? "✓" : "⏳";
+          lines.push(`[${r.index + 1}] ${ipTag} ${r.image_path}`);
+          lines.push(`    media_id: ${r.media_id}`);
+          lines.push(`    url:      ${r.url}`);
+          if ((r.attempts ?? 1) > 1) lines.push(`    attempts: ${r.attempts}`);
+        } else {
+          lines.push(`[${r.index + 1}] ✗ ${r.image_path}`);
+          lines.push(`    error:    ${r.error}`);
+          lines.push(`    attempts: ${r.attempts}`);
+        }
+      }
+
+      if (pendingCount > 0) {
+        lines.push(``);
+        lines.push(`NOTE: ${pendingCount} IP check(s) still pending. Generation may still work — MCP retries the check internally, or the user can re-upload in the Higgsfield web UI (auto-eligibility).`);
+      }
+
+      return {
+        content: [{ type: "text" as const, text: lines.join("\n") }],
+      };
+    }
+  );
 }

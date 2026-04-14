@@ -176,11 +176,11 @@ export async function uploadMediaAndWaitForIpCheck(
   const media = await uploadMediaFromUrl(imageUrl);
   console.error(`[Upload] Media created: ${media.id}, url: ${media.url}`);
 
-  // IP check starts automatically after upload confirm.
-  // Poll GET /media/{id} until ip_check_finished === true.
-  // Do NOT call POST /ip-check — it resets the check and returns false mid-flight.
+  // IP check is not reliably started by upload confirm alone.
+  // Poll GET /media/{id}; if the check has not started yet, trigger it once.
   const deadline = Date.now() + timeoutMs;
   let lastStatus = "unknown";
+  let ipCheckTriggered = false;
   while (Date.now() < deadline) {
     const ms = await hfGet<MediaStatus>(`/media/${media.id}`);
     lastStatus = ms.status;
@@ -194,6 +194,17 @@ export async function uploadMediaAndWaitForIpCheck(
         is_face_detected: ms.is_face_detected,
         status: ms.status,
       };
+    }
+
+    if (!ipCheckTriggered) {
+      ipCheckTriggered = true;
+      const triggered = await hfPost<Partial<MediaStatus>>(`/media/${media.id}/ip-check`, {}).catch(err => {
+        console.error(`[Upload] IP check trigger failed for ${media.id}: ${(err as Error).message}`);
+        return null;
+      });
+      if (triggered) {
+        console.error(`[Upload] IP check triggered for ${media.id}: ${triggered.ip_check_finished}`);
+      }
     }
 
     // ip_check_finished: false means check is still in progress (not rejected)

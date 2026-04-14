@@ -118,6 +118,10 @@ export async function curlFetch(
     "-s",
     "-D", headerFile,
     "-w", "\n__CURL_RC__%{http_code}",
+    "--connect-timeout", "20",
+    "--retry", "2",
+    "--retry-delay", "1",
+    "--retry-connrefused",
   ];
 
   const method = init?.method ?? "GET";
